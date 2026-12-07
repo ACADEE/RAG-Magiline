@@ -1,0 +1,285 @@
+{
+  "entities": {
+    "PdfDocument": {
+      "title": "PdfDocument",
+      "description": "Metadata and indexing lifecycle state for a user-owned PDF document.",
+      "type": "object",
+      "properties": {
+        "documentId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128,
+          "description": "Opaque unique identifier of the PDF document."
+        },
+        "ownerUid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the document owner."
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "description": "Original sanitized filename of the uploaded PDF."
+        },
+        "fileSizeBytes": {
+          "type": "integer",
+          "description": "Exact byte size of the uploaded PDF file (max 20 MB)."
+        },
+        "pageCount": {
+          "type": "integer",
+          "description": "Verified number of pages in the PDF document (max 200)."
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "UPLOADING",
+            "VALIDATING",
+            "INDEXING",
+            "READY",
+            "FAILED",
+            "DELETING",
+            "DELETED"
+          ],
+          "description": "Current ingestion lifecycle status."
+        },
+        "ragFileId": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "Identifier of the indexed file inside the RAG store."
+        },
+        "storageUri": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Immutable versioned storage URI for provenance checks."
+        },
+        "attemptCount": {
+          "type": "integer",
+          "description": "Number of indexing attempts executed for this document."
+        },
+        "errorCode": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Structured failure code when status is FAILED."
+        },
+        "errorMessage": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Human-readable French explanation when status is FAILED."
+        },
+        "errorRecoverable": {
+          "type": "boolean",
+          "description": "Indicates whether the user can retry indexing."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of document creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last status update."
+        }
+      },
+      "required": [
+        "documentId",
+        "ownerUid",
+        "fileName",
+        "fileSizeBytes",
+        "pageCount",
+        "status",
+        "ragFileId",
+        "storageUri",
+        "attemptCount",
+        "errorCode",
+        "errorMessage",
+        "errorRecoverable",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "A user-owned chat thread grounded on one or more PDF documents.",
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "ownerUid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "documentIds": {
+          "type": "array",
+          "description": "Active PDF document IDs associated with this conversation (max 20)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "conversationId",
+        "ownerUid",
+        "title",
+        "documentIds",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "A user prompt or grounded assistant reply with verified multi-document citations.",
+      "type": "object",
+      "properties": {
+        "messageId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "conversationId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "ownerUid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "assistant"]
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "user_prompt",
+            "answered",
+            "partial",
+            "not_found",
+            "clarification_required",
+            "technical_error"
+          ]
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "reformulatedQuery": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "clientMessageId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "sources": {
+          "type": "array",
+          "description": "List of verified citations returned by the RAG pipeline (max 10)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "messageId",
+        "conversationId",
+        "ownerUid",
+        "role",
+        "status",
+        "content",
+        "reformulatedQuery",
+        "clientMessageId",
+        "sources",
+        "createdAt"
+      ]
+    },
+    "PdfBinaryPart": {
+      "title": "PdfBinaryPart",
+      "description": "Immutable binary slice of a user-owned PDF persisted in Firestore for server rehydration.",
+      "type": "object",
+      "properties": {
+        "partId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 32
+        },
+        "documentId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "ownerUid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "partIndex": {
+          "type": "integer"
+        },
+        "totalParts": {
+          "type": "integer"
+        },
+        "encoding": {
+          "type": "string",
+          "enum": ["raw", "gzip"]
+        },
+        "payload": {
+          "type": "string",
+          "format": "byte",
+          "description": "Binary PDF slice stored as Firestore Bytes (max 700 KB)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "partId",
+        "documentId",
+        "ownerUid",
+        "partIndex",
+        "totalParts",
+        "encoding",
+        "payload",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/documents/{documentId}": {
+      "schema": { "$ref": "#/entities/PdfDocument" },
+      "description": "User-owned PDF documents and their RAG indexing state."
+    },
+    "/documents/{documentId}/pdfParts/{partId}": {
+      "schema": { "$ref": "#/entities/PdfBinaryPart" },
+      "description": "Immutable binary slices of a user-owned PDF for persistent recovery across server restarts."
+    },
+    "/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "User-owned conversations able to query one or multiple indexed PDFs."
+    },
+    "/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Ordered chat messages and verified RAG citations within a conversation."
+    }
+  }
+}

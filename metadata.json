@@ -1,0 +1,6 @@
+{
+  "name": "FolioRAG",
+  "description": "Consultez vos documents PDF et obtenez des réponses sourcées et vérifiables page par page avec Google RAG Engine et Gemini.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,382 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable Hardened Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwnerUid(uid) {
+      return isVerifiedUser() && uid == request.auth.uid;
+    }
+
+    function isValidDocStatus(status) {
+      return status in ['UPLOADING', 'VALIDATING', 'INDEXING', 'READY', 'FAILED', 'DELETING', 'DELETED'];
+    }
+
+    function isValidPdfDocument(data, documentId) {
+      return data.keys().hasAll([
+          'documentId',
+          'ownerUid',
+          'fileName',
+          'fileSizeBytes',
+          'pageCount',
+          'status',
+          'ragFileId',
+          'storageUri',
+          'attemptCount',
+          'errorCode',
+          'errorMessage',
+          'errorRecoverable',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'documentId',
+          'ownerUid',
+          'fileName',
+          'fileSizeBytes',
+          'pageCount',
+          'status',
+          'ragFileId',
+          'storageUri',
+          'attemptCount',
+          'errorCode',
+          'errorMessage',
+          'errorRecoverable',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.documentId)
+        && data.documentId == documentId
+        && isValidId(data.ownerUid)
+        && data.ownerUid == request.auth.uid
+        && data.fileName is string
+        && data.fileName.size() >= 1
+        && data.fileName.size() <= 255
+        && data.fileSizeBytes is int
+        && data.fileSizeBytes >= 1
+        && data.fileSizeBytes <= 20971520
+        && data.pageCount is int
+        && data.pageCount >= 0
+        && data.pageCount <= 200
+        && isValidDocStatus(data.status)
+        && data.ragFileId is string
+        && data.ragFileId.size() <= 256
+        && (data.status != 'READY' || (data.ragFileId.size() >= 1 && data.pageCount >= 1))
+        && data.storageUri is string
+        && data.storageUri.size() <= 512
+        && data.attemptCount is int
+        && data.attemptCount >= 0
+        && data.attemptCount <= 20
+        && data.errorCode is string
+        && data.errorCode.size() <= 128
+        && data.errorMessage is string
+        && data.errorMessage.size() <= 500
+        && data.errorRecoverable is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPdfBinaryPart(data, documentId, partId) {
+      return data.keys().hasAll([
+          'partId',
+          'documentId',
+          'ownerUid',
+          'partIndex',
+          'totalParts',
+          'encoding',
+          'payload',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'partId',
+          'documentId',
+          'ownerUid',
+          'partIndex',
+          'totalParts',
+          'encoding',
+          'payload',
+          'createdAt'
+        ])
+        && isValidId(data.partId)
+        && data.partId.size() <= 32
+        && data.partId == partId
+        && isValidId(data.documentId)
+        && data.documentId == documentId
+        && isValidId(data.ownerUid)
+        && data.ownerUid == request.auth.uid
+        && data.partIndex is int
+        && data.partIndex >= 0
+        && data.partIndex <= 64
+        && data.totalParts is int
+        && data.totalParts >= 1
+        && data.totalParts <= 64
+        && data.partIndex < data.totalParts
+        && data.encoding in ['raw', 'gzip']
+        && data.payload is bytes
+        && data.payload.size() >= 1
+        && data.payload.size() <= 700000
+        && data.createdAt is timestamp;
+    }
+
+    function ownsParentDocument(documentId) {
+      return exists(/databases/$(database)/documents/documents/$(documentId))
+        && get(/databases/$(database)/documents/documents/$(documentId)).data.ownerUid == request.auth.uid
+        && get(/databases/$(database)/documents/documents/$(documentId)).data.status != 'DELETED';
+    }
+
+    function isValidDocumentIdsList(docIds) {
+      return docIds is list
+        && docIds.size() <= 20
+        && (docIds.size() == 0 || isValidId(docIds[0]));
+    }
+
+    function isValidConversation(data, conversationId) {
+      return data.keys().hasAll([
+          'conversationId',
+          'ownerUid',
+          'title',
+          'documentIds',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'conversationId',
+          'ownerUid',
+          'title',
+          'documentIds',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.conversationId)
+        && data.conversationId == conversationId
+        && isValidId(data.ownerUid)
+        && data.ownerUid == request.auth.uid
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 200
+        && isValidDocumentIdsList(data.documentIds)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSourcesList(sources) {
+      return sources is list
+        && sources.size() <= 10
+        && (sources.size() == 0 || (
+          sources[0] is map
+          && sources[0].keys().hasAll(['id', 'fileName', 'excerpt'])
+          && sources[0].keys().hasOnly(['id', 'documentId', 'fileName', 'excerpt', 'firstPage', 'lastPage', 'score', 'hasVisual', 'visualTitle'])
+          && sources[0].id is int
+          && sources[0].id >= 1
+          && sources[0].id <= 20
+          && (!('documentId' in sources[0]) || isValidId(sources[0].documentId))
+          && sources[0].fileName is string
+          && sources[0].fileName.size() >= 1
+          && sources[0].fileName.size() <= 255
+          && sources[0].excerpt is string
+          && sources[0].excerpt.size() <= 4000
+          && (!('firstPage' in sources[0]) || (sources[0].firstPage is int && sources[0].firstPage >= 1 && sources[0].firstPage <= 200))
+          && (!('lastPage' in sources[0]) || (sources[0].lastPage is int && sources[0].lastPage >= 1 && sources[0].lastPage <= 200))
+          && (!('score' in sources[0]) || sources[0].score is number)
+          && (!('hasVisual' in sources[0]) || sources[0].hasVisual is bool)
+          && (!('visualTitle' in sources[0]) || (sources[0].visualTitle is string && sources[0].visualTitle.size() <= 200))
+        ));
+    }
+
+    function isValidChatMessage(data, conversationId, messageId) {
+      return data.keys().hasAll([
+          'messageId',
+          'conversationId',
+          'ownerUid',
+          'role',
+          'status',
+          'content',
+          'reformulatedQuery',
+          'clientMessageId',
+          'sources',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'messageId',
+          'conversationId',
+          'ownerUid',
+          'role',
+          'status',
+          'content',
+          'reformulatedQuery',
+          'clientMessageId',
+          'sources',
+          'createdAt'
+        ])
+        && isValidId(data.messageId)
+        && data.messageId == messageId
+        && isValidId(data.conversationId)
+        && data.conversationId == conversationId
+        && isValidId(data.ownerUid)
+        && data.ownerUid == request.auth.uid
+        && data.role in ['user', 'assistant']
+        && data.status in ['user_prompt', 'answered', 'partial', 'not_found', 'clarification_required', 'technical_error']
+        && data.content is string
+        && data.content.size() <= 20000
+        && data.reformulatedQuery is string
+        && data.reformulatedQuery.size() <= 1000
+        && isValidId(data.clientMessageId)
+        && isValidSourcesList(data.sources)
+        && data.createdAt is timestamp;
+    }
+
+    function ownsParentConversation(conversationId) {
+      return exists(/databases/$(database)/documents/conversations/$(conversationId))
+        && get(/databases/$(database)/documents/conversations/$(conversationId)).data.ownerUid == request.auth.uid;
+    }
+
+    // Connection probe document for startup health check (read-only, single document)
+    match /test/connection {
+      allow get: if isSignedIn();
+      allow list, create, update, delete: if false;
+    }
+
+    // User-owned PDF documents
+    match /documents/{documentId} {
+      allow get: if isValidId(documentId) && isOwnerUid(existing().ownerUid);
+      allow list: if isVerifiedUser() && existing().ownerUid == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(documentId)
+        && isValidPdfDocument(incoming(), documentId)
+        && incoming().status == 'UPLOADING'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(documentId)
+        && isValidPdfDocument(incoming(), documentId)
+        && isOwnerUid(existing().ownerUid)
+        && existing().status != 'DELETED'
+        && (existing().status != 'DELETING' || incoming().status == 'DELETED')
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().documentId == existing().documentId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Ingestion progress / retry state update
+          (incoming().status in ['VALIDATING', 'INDEXING', 'READY', 'FAILED']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'pageCount',
+              'status',
+              'ragFileId',
+              'storageUri',
+              'attemptCount',
+              'errorCode',
+              'errorMessage',
+              'errorRecoverable',
+              'updatedAt'
+            ]))
+          ||
+          // Action: Mark deleting / deleted
+          (incoming().status in ['DELETING', 'DELETED']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+
+      allow delete: if isValidId(documentId) && isOwnerUid(existing().ownerUid);
+
+      // Immutable persisted PDF binary parts for recovery across server restarts
+      match /pdfParts/{partId} {
+        allow get: if isValidId(documentId)
+          && isValidId(partId)
+          && isOwnerUid(existing().ownerUid)
+          && ownsParentDocument(documentId);
+
+        allow list: if isVerifiedUser()
+          && isValidId(documentId)
+          && existing().ownerUid == request.auth.uid;
+
+        allow create: if isVerifiedUser()
+          && isValidId(documentId)
+          && isValidId(partId)
+          && isValidPdfBinaryPart(incoming(), documentId, partId)
+          && incoming().createdAt == request.time
+          && ownsParentDocument(documentId);
+
+        allow update: if false;
+
+        allow delete: if isValidId(documentId)
+          && isValidId(partId)
+          && isOwnerUid(existing().ownerUid);
+      }
+    }
+
+    // User-owned multi-document RAG conversations
+    match /conversations/{conversationId} {
+      allow get: if isValidId(conversationId) && isOwnerUid(existing().ownerUid);
+      allow list: if isVerifiedUser() && existing().ownerUid == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(conversationId)
+        && isValidConversation(incoming(), conversationId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(conversationId)
+        && isValidConversation(incoming(), conversationId)
+        && isOwnerUid(existing().ownerUid)
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().conversationId == existing().conversationId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'documentIds', 'updatedAt']);
+
+      allow delete: if isValidId(conversationId) && isOwnerUid(existing().ownerUid);
+
+      // Messages inside a conversation
+      match /messages/{messageId} {
+        allow get: if isValidId(conversationId)
+          && isValidId(messageId)
+          && isOwnerUid(existing().ownerUid)
+          && ownsParentConversation(conversationId);
+
+        allow list: if isVerifiedUser()
+          && isValidId(conversationId)
+          && existing().ownerUid == request.auth.uid;
+
+        allow create: if isVerifiedUser()
+          && isValidId(conversationId)
+          && isValidId(messageId)
+          && isValidChatMessage(incoming(), conversationId, messageId)
+          && incoming().createdAt == request.time
+          && ownsParentConversation(conversationId);
+
+        allow update: if false;
+
+        allow delete: if isValidId(conversationId)
+          && isValidId(messageId)
+          && isOwnerUid(existing().ownerUid);
+      }
+    }
+  }
+}
