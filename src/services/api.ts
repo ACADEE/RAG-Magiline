@@ -195,6 +195,23 @@ export async function fetchDocumentIndexSnapshot(
   return res.arrayBuffer();
 }
 
+function inferMimeTypeFromFileName(fileName: string): string {
+  const lower = (fileName || '').toLowerCase();
+  if (lower.endsWith('.xlsx')) {
+    return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  }
+  if (lower.endsWith('.xls')) {
+    return 'application/vnd.ms-excel';
+  }
+  if (lower.endsWith('.csv')) {
+    return 'text/csv';
+  }
+  if (lower.endsWith('.txt')) {
+    return 'text/plain';
+  }
+  return 'application/pdf';
+}
+
 export async function restoreDocumentOnServer(params: {
   documentId: string;
   fileName: string;
@@ -206,9 +223,10 @@ export async function restoreDocumentOnServer(params: {
 }): Promise<{ restored: boolean; reindexed: boolean; state: ServerDocumentState }> {
   const headers = await getAuthHeaders();
   const formData = new FormData();
+  const mimeType = inferMimeTypeFromFileName(params.fileName || 'document.pdf');
   formData.append(
     'file',
-    new Blob([params.pdfBuffer], { type: 'application/pdf' }),
+    new Blob([params.pdfBuffer], { type: mimeType }),
     params.fileName || 'document.pdf',
   );
   formData.append('fileName', params.fileName || 'document.pdf');
@@ -239,17 +257,17 @@ export async function restoreDocumentOnServer(params: {
   }>(res);
 }
 
-export async function fetchPdfArrayBuffer(
+export async function fetchDocumentArrayBuffer(
   documentId: string,
 ): Promise<ArrayBuffer> {
   const headers = await getAuthHeaders();
-  const res = await fetch(`/api/documents/${encodeURIComponent(documentId)}/pdf`, {
+  const res = await fetch(`/api/documents/${encodeURIComponent(documentId)}/file`, {
     method: 'GET',
     headers,
   });
   if (!res.ok) {
-    let message = 'Impossible de charger le document PDF.';
-    let code = 'PDF_LOAD_ERROR';
+    let message = 'Impossible de charger le document.';
+    let code = 'DOCUMENT_LOAD_ERROR';
     try {
       const body = (await res.json()) as Record<string, unknown>;
       if (typeof body.message === 'string') message = body.message;
@@ -261,6 +279,8 @@ export async function fetchPdfArrayBuffer(
   }
   return res.arrayBuffer();
 }
+
+export const fetchPdfArrayBuffer = fetchDocumentArrayBuffer;
 
 export async function fetchPageImageBlobUrl(
   documentId: string,

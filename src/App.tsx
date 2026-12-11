@@ -53,6 +53,8 @@ import {
   savePdfToLocalStore,
 } from './services/pdfBackupStore';
 import {
+  ACCEPTED_DOCUMENT_ACCEPT,
+  isSupportedDocumentFile,
   MAX_PDF_BYTES,
   type ChatMessageRecord,
   type CitationSource,
@@ -278,7 +280,7 @@ export default function App() {
                 attemptCount: docItem.attemptCount,
                 errorCode: 'SERVER_CACHE_EXPIRED',
                 errorMessage:
-                  'Ce PDF a été envoyé avant la sauvegarde persistante et n’est plus en mémoire serveur. Cliquez sur « Réimporter ce PDF » pour le conserver durablement.',
+                  'Ce fichier a été envoyé avant la sauvegarde persistante et n’est plus en mémoire serveur. Cliquez sur « Réimporter le fichier » pour le conserver durablement.',
                 errorRecoverable: false,
               });
               setSelectedRagDocIds((prev) => prev.filter((id) => id !== docItem.documentId));
@@ -483,7 +485,7 @@ export default function App() {
                   attemptCount: docItem.attemptCount,
                   errorCode: 'SERVER_STATE_LOST',
                   errorMessage:
-                    'Le transfert a été interrompu avant sa fin. Cliquez sur « Réimporter ce PDF » pour le renvoyer.',
+                    'Le transfert a été interrompu avant sa fin. Cliquez sur « Réimporter le fichier » pour le renvoyer.',
                   errorRecoverable: false,
                 });
                 return;
@@ -506,7 +508,7 @@ export default function App() {
                   attemptCount: docItem.attemptCount,
                   errorCode: 'SERVER_STATE_LOST',
                   errorMessage:
-                    'Le traitement du fichier a été interrompu sur le serveur. Cliquez sur « Réimporter ce PDF » pour relancer.',
+                    'Le traitement du fichier a été interrompu sur le serveur. Cliquez sur « Réimporter le fichier » pour relancer.',
                   errorRecoverable: false,
                 });
               }
@@ -606,9 +608,8 @@ export default function App() {
   const uploadSingleFile = useCallback(
     async (file: File): Promise<string | null> => {
       if (!user) return null;
-      const lowerName = file.name.toLowerCase();
-      if (file.type && file.type !== 'application/pdf' && !lowerName.endsWith('.pdf')) {
-        return `« ${file.name} » refusé : seul le format PDF (.pdf) est accepté.`;
+      if (!isSupportedDocumentFile(file)) {
+        return `« ${file.name} » refusé : formats acceptés PDF (.pdf), Excel (.xlsx, .xls), CSV (.csv) et TXT (.txt).`;
       }
       if (file.size <= 0) {
         return `« ${file.name} » est vide.`;
@@ -1191,7 +1192,7 @@ export default function App() {
       <input
         ref={globalFileInputRef}
         type="file"
-        accept=".pdf,application/pdf"
+        accept={ACCEPTED_DOCUMENT_ACCEPT}
         multiple
         className="hidden"
         onChange={(e) => {
@@ -1256,7 +1257,7 @@ export default function App() {
                 : 'border-transparent text-slate-600 hover:text-slate-900'
             }`}
           >
-            <span>Espace PDF</span>
+            <span>Espace docs</span>
           </button>
         </nav>
 
@@ -1273,8 +1274,8 @@ export default function App() {
               ) : (
                 <Upload className="w-3.5 h-3.5 shrink-0" />
               )}
-              <span className="hidden sm:inline">{isUploading ? 'Transfert...' : 'Ajouter des PDF'}</span>
-              <span className="sm:hidden">{isUploading ? '...' : 'PDF'}</span>
+              <span className="hidden sm:inline">{isUploading ? 'Transfert...' : 'Ajouter des fichiers'}</span>
+              <span className="sm:hidden">{isUploading ? '...' : 'Ajouter'}</span>
             </button>
           ) : (
             <button
@@ -1282,7 +1283,7 @@ export default function App() {
               onClick={() => setActiveView('workspace')}
               className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-700 rounded-md hover:bg-blue-800 transition-colors whitespace-nowrap shrink-0"
             >
-              <span>Ouvrir l’espace PDF</span>
+              <span>Ouvrir l’espace docs</span>
             </button>
           )}
 
@@ -1432,13 +1433,13 @@ export default function App() {
                   )}
                 </div>
                 <h1 className="text-lg font-bold text-slate-900">
-                  Déposez vos documents PDF
+                  Déposez vos documents
                 </h1>
                 <p className="text-sm text-slate-600 mt-1.5 leading-relaxed">
-                  Glissez-déposez un ou plusieurs fichiers PDF ici ou sélectionnez-les pour alimenter votre base RAG.
+                  Glissez-déposez un ou plusieurs fichiers PDF, Excel (.xlsx, .xls), CSV ou TXT ici pour alimenter votre base RAG.
                 </p>
                 <p className="text-xs text-slate-500 mt-2 tabular-nums">
-                  PDF texte, images et schémas · 20 Mo max · 200 pages max par fichier
+                  PDF (texte & schémas), Excel, CSV, TXT · 20 Mo max par fichier
                 </p>
                 <div className="mt-6">
                   <button
@@ -1449,7 +1450,7 @@ export default function App() {
                   >
                     <Upload className="w-4 h-4" />
                     <span>
-                      {isUploading ? 'Transfert en cours...' : 'Sélectionner des fichiers PDF'}
+                      {isUploading ? 'Transfert en cours...' : 'Sélectionner des fichiers'}
                     </span>
                   </button>
                 </div>

@@ -19,7 +19,9 @@ import {
 } from 'lucide-react';
 import { fetchPageImageBlobUrl } from '../services/api';
 import {
+  ACCEPTED_DOCUMENT_ACCEPT,
   formatPageSpanLabel,
+  getDocumentKind,
   type ChatMessageRecord,
   type CitationSource,
   type ConversationRecord,
@@ -46,7 +48,7 @@ function VisualCitationFigure({
   useEffect(() => {
     const docId = source.documentId;
     const page = source.firstPage;
-    if (!docId || !page) {
+    if (!docId || !page || getDocumentKind(source.fileName) !== 'pdf') {
       setLoading(false);
       setFailed(true);
       return;
@@ -325,7 +327,7 @@ export function ChatPane({
         <FileText className="w-10 h-10 text-slate-300 mb-3" />
         <p className="text-sm font-semibold text-slate-800">Conversation documentaire</p>
         <p className="text-xs text-slate-500 mt-1 max-w-xs leading-relaxed">
-          Ajoutez un ou plusieurs PDF pour interroger votre base RAG et vérifier chaque réponse.
+          Ajoutez un ou plusieurs documents (PDF, Excel, CSV, TXT) pour interroger votre base RAG et vérifier chaque réponse.
         </p>
       </div>
     );
@@ -396,7 +398,7 @@ export function ChatPane({
           <input
             ref={replaceInputRef}
             type="file"
-            accept=".pdf,application/pdf"
+            accept={ACCEPTED_DOCUMENT_ACCEPT}
             className="hidden"
             onChange={(e) => {
               const file = e.target.files?.[0];
@@ -439,7 +441,7 @@ export function ChatPane({
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-red-900 bg-white border border-red-300 rounded-md hover:bg-red-100 whitespace-nowrap"
               >
                 <Upload className="w-3.5 h-3.5" />
-                <span>Réimporter ce PDF</span>
+                <span>Réimporter le fichier</span>
               </button>
             )}
           </div>
@@ -452,7 +454,7 @@ export function ChatPane({
           <div className="max-w-md mx-auto text-center py-12 space-y-2">
             <p className="text-sm font-semibold text-slate-800">
               {activeRagDocs.length > 1
-                ? `Interroger ${activeRagDocs.length} documents PDF`
+                ? `Interroger ${activeRagDocs.length} documents`
                 : activeRagDocs.length === 1
                   ? `Interroger « ${activeRagDocs[0].fileName} »`
                   : 'En attente d’un document prêt'}
@@ -589,7 +591,7 @@ export function ChatPane({
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600">
               <span className="font-medium tabular-nums">
-                Contexte RAG actif : <strong className="text-slate-900">{activeRagDocs.length} / {readyDocuments.length}</strong> PDF prêt{readyDocuments.length > 1 ? 's' : ''}
+                Contexte RAG actif : <strong className="text-slate-900">{activeRagDocs.length} / {readyDocuments.length}</strong> prêt{readyDocuments.length > 1 ? 's' : ''}
               </span>
               {readyDocuments.length > 1 && activeRagDocs.length < readyDocuments.length && (
                 <button
@@ -660,8 +662,8 @@ export function ChatPane({
                   ? `Posez une question sur les ${activeRagDocs.length} documents sélectionnés...`
                   : `Posez une question sur ${activeRagDocs[0]?.fileName || 'le document'}...`
                 : processingDocs.length > 0
-                  ? 'Indexation en cours — la saisie s’activera dès qu’un PDF sera prêt...'
-                  : 'Sélectionnez ou importez au moins un PDF prêt.'
+                  ? 'Indexation en cours — la saisie s’activera dès qu’un document sera prêt...'
+                  : 'Sélectionnez ou importez au moins un document prêt.'
             }
             className="flex-1 resize-none bg-white border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:bg-slate-100 disabled:text-slate-500"
           />
@@ -710,7 +712,7 @@ export function ChatPane({
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-800 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 whitespace-nowrap"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
-                  <span>Ouvrir dans le lecteur PDF</span>
+                  <span>Ouvrir dans le lecteur</span>
                 </button>
                 <button
                   type="button"

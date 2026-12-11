@@ -24,8 +24,33 @@ const idempotencyCache = new Map<string, { payload: ChatResponsePayload; expires
 
 export const MAX_CONCURRENT_IMPORTS_PER_USER = 6;
 
+function getDocumentStorageExt(fileName?: string): string {
+  const ext = path.extname(fileName || '').toLowerCase();
+  if (ext === '.pdf' || ext === '.xlsx' || ext === '.xls' || ext === '.csv' || ext === '.txt') {
+    return ext;
+  }
+  return '.pdf';
+}
+
+export function getDocumentBinaryPath(
+  ownerUid: string,
+  documentId: string,
+  fileName?: string,
+): string {
+  const ext = getDocumentStorageExt(fileName);
+  const preferred = safeResolvePath(UPLOAD_DIR, ownerUid, documentId, `v1${ext}`);
+  if (fs.existsSync(preferred)) {
+    return preferred;
+  }
+  const legacyPdf = safeResolvePath(UPLOAD_DIR, ownerUid, documentId, 'v1.pdf');
+  if (ext !== '.pdf' && fs.existsSync(legacyPdf)) {
+    return legacyPdf;
+  }
+  return preferred;
+}
+
 export function getPdfBinaryPath(ownerUid: string, documentId: string): string {
-  return safeResolvePath(UPLOAD_DIR, ownerUid, documentId, 'v1.pdf');
+  return getDocumentBinaryPath(ownerUid, documentId, 'document.pdf');
 }
 
 export function getStatePath(documentId: string): string {
@@ -65,11 +90,21 @@ export function loadDocumentState(documentId: string): ServerDocumentState | nul
   }
 }
 
+export function saveDocumentBinary(
+  ownerUid: string,
+  documentId: string,
+  fileName: string,
+  buffer: Buffer,
+): string {
+  const ext = getDocumentStorageExt(fileName);
+  const filePath = safeResolvePath(UPLOAD_DIR, ownerUid, documentId, `v1${ext}`);
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, buffer);
+  return `rag-store://documents/${ownerUid}/${documentId}/v1${ext}`;
+}
+
 export function savePdfBinary(ownerUid: string, documentId: string, buffer: Buffer): string {
-  const pdfPath = getPdfBinaryPath(ownerUid, documentId);
-  fs.mkdirSync(path.dirname(pdfPath), { recursive: true });
-  fs.writeFileSync(pdfPath, buffer);
-  return `rag-store://documents/${ownerUid}/${documentId}/v1.pdf`;
+  return saveDocumentBinary(ownerUid, documentId, 'document.pdf', buffer);
 }
 
 export function saveDocumentIndex(record: DocumentIndexRecord): void {

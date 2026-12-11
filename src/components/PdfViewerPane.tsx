@@ -1,28 +1,35 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
+import * as XLSX from 'xlsx';
 import {
   AlertCircle,
   BookOpen,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  FileSpreadsheet,
   FileText,
   FileWarning,
   Files,
   Loader2,
   RefreshCw,
   RotateCcw,
+  Table as TableIcon,
   Trash2,
   Upload,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { fetchPdfArrayBuffer } from '../services/api';
+import { fetchDocumentArrayBuffer } from '../services/api';
 import {
+  ACCEPTED_DOCUMENT_ACCEPT,
   formatBytesFr,
+  formatDocumentKindLabel,
+  formatDocumentUnitCount,
   formatPageSpanLabel,
   formatStatusLabelFr,
+  getDocumentKind,
   type CitationSource,
   type PdfDocumentRecord,
 } from '../types/domain';
@@ -44,6 +51,158 @@ interface PdfViewerPaneProps {
   onUploadFiles?: (files: File[]) => Promise<void>;
   onRestoreDocument?: (documentId: string) => Promise<boolean>;
   isUploading?: boolean;
+}
+
+interface ParsedSheetView {
+  name: string;
+  rows: string[][];
+}
+
+function decodeBrowserTextBuffer(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+    return new TextDecoder('utf-8').decode(bytes.subarray(3));
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    return new TextDecoder('utf-16le').decode(bytes.subarray(2));
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    const swapped = new Uint8Array(bytes.length - 2);
+    for (let i = 2; i + 1 < bytes.length; i += 2) {
+      swapped[i - 2] = bytes[i + 1];
+      swapped[i - 1] = bytes[i];
+    }
+    return new TextDecoder('utf-16le').decode(swapped);
+  }
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return new TextDecoder('windows-1252').decode(bytes);
+  }
+}
+
+function formatExcelCellForDisplay(val: unknown): string {
+  if (val === null || val === undefined) return '';
+  if (val instanceof Date && !Number.isNaN(val.getTime())) {
+    const yyyy = val.getUTCFullYear();
+    const mm = String(val.getUTCMonth() + 1).padStart(2, '0');
+    const dd = String(val.getUTCDate()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}`;
+  }
+  return String(val).replace(/\r?\n/g, ' ').trim();
+}
+
+function detectBrowserCsvDelimiter(text: string): string {
+  const candidates = [';', ',', '\t', '|'];
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .slice(0, 12);
+  if (lines.length === 0) return ';';
+
+  let bestDelim = ';';
+  let bestScore = -1;
+  for (const delim of candidates) {
+    const counts = lines.map((line) => {
+      let inQuotes = false;
+      let count = 0;
+      for (let i = 0; i < line.length; i += 1) {
+        const ch = line[i];
+        if (ch === '"') {
+          if (inQuotes && line[i + 1] === '"') i += 1;
+          else inQuotes = !inQuotes;
+        } else if (!inQuotes && ch === delim) {
+          count += 1;
+        }
+      }
+      return count;
+    });
+    const nonZero = counts.filter((c) => c > 0);
+    if (nonZero.length === 0) continue;
+    const avg = nonZero.reduce((a, b) => a + b, 0) / lines.length;
+    const bonus = Math.min(...nonZero) === Math.max(...nonZero) ? 2 : 0;
+    if (avg + bonus > bestScore) {
+      bestScore = avg + bonus;
+      bestDelim = delim;
+    }
+  }
+  return bestDelim;
+}
+
+function parseBrowserCsvRows(text: string, delimiter: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          field += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === delimiter) {
+      row.push(field.trim());
+      field = '';
+    } else if (ch === '\r') {
+      if (text[i + 1] === '\n') i += 1;
+      row.push(field.trim());
+      if (row.some((c) => c.length > 0)) rows.push(row);
+      row = [];
+      field = '';
+    } else if (ch === '\n') {
+      row.push(field.trim());
+      if (row.some((c) => c.length > 0)) rows.push(row);
+      row = [];
+      field = '';
+    } else {
+      field += ch;
+    }
+  }
+  row.push(field.trim());
+  if (row.some((c) => c.length > 0)) rows.push(row);
+  return rows;
+}
+
+function splitTextIntoSections(text: string): string[] {
+  const normalized = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').trim();
+  if (!normalized) return [''];
+  const rawLines = normalized.split('\n');
+  const approxSectionChars = Math.max(3500, Math.ceil(normalized.length / 200));
+  const sections: string[] = [];
+  let currentLines: string[] = [];
+  let currentLen = 0;
+
+  for (const line of rawLines) {
+    if (
+      currentLines.length > 0 &&
+      currentLen + line.length + 1 > approxSectionChars &&
+      sections.length < 199
+    ) {
+      sections.push(currentLines.join('\n'));
+      currentLines = [];
+      currentLen = 0;
+    }
+    currentLines.push(line);
+    currentLen += line.length + 1;
+  }
+  if (currentLines.length > 0) {
+    sections.push(currentLines.join('\n'));
+  }
+  return sections;
 }
 
 export function PdfViewerPane({
@@ -69,13 +228,24 @@ export function PdfViewerPane({
   const replaceTargetIdRef = useRef<string | null>(null);
 
   const [paneView, setPaneView] = useState<'list' | 'reader'>('list');
+
+  // PDF state
   const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
   const [numPages, setNumPages] = useState<number>(0);
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [pageInput, setPageInput] = useState<string>('1');
   const [scale, setScale] = useState<number>(1.15);
-  const [loadingPdf, setLoadingPdf] = useState<boolean>(false);
   const [renderingPage, setRenderingPage] = useState<boolean>(false);
+
+  // Excel / CSV / TXT state
+  const [sheets, setSheets] = useState<ParsedSheetView[]>([]);
+  const [activeSheetIdx, setActiveSheetIdx] = useState<number>(0);
+  const [csvRawText, setCsvRawText] = useState<string>('');
+  const [csvViewMode, setCsvViewMode] = useState<'table' | 'raw'>('table');
+  const [txtSections, setTxtSections] = useState<string[]>([]);
+  const [activeTxtSection, setActiveTxtSection] = useState<number>(1);
+
+  const [loadingDoc, setLoadingDoc] = useState<boolean>(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [confirmDeleteActive, setConfirmDeleteActive] = useState<boolean>(false);
@@ -87,6 +257,11 @@ export function PdfViewerPane({
   const [checkedIds, setCheckedIds] = useState<string[]>([]);
   const [confirmBulkDelete, setConfirmBulkDelete] = useState<boolean>(false);
   const [isBulkDeleting, setIsBulkDeleting] = useState<boolean>(false);
+
+  const activeKind = useMemo(
+    () => getDocumentKind(document?.fileName) || 'pdf',
+    [document?.fileName],
+  );
 
   const validCheckedIds = checkedIds.filter((id) =>
     documents.some((d) => d.documentId === id),
@@ -105,7 +280,7 @@ export function PdfViewerPane({
     setDeletingActive(false);
   }, [document?.documentId]);
 
-  // Load PDF binary from access-controlled endpoint whenever active document changes
+  // Load document binary from access-controlled endpoint whenever active document changes
   useEffect(() => {
     let cancelled = false;
     let loadedProxy: pdfjsLib.PDFDocumentProxy | null = null;
@@ -115,6 +290,12 @@ export function PdfViewerPane({
     setNumPages(0);
     setCurrentPage(1);
     setPageInput('1');
+    setSheets([]);
+    setActiveSheetIdx(0);
+    setCsvRawText('');
+    setCsvViewMode('table');
+    setTxtSections([]);
+    setActiveTxtSection(1);
     setLoadError(null);
 
     if (!document || document.status === 'DELETING' || document.status === 'DELETED') {
@@ -122,11 +303,11 @@ export function PdfViewerPane({
     }
 
     const loadBinary = async () => {
-      setLoadingPdf(true);
+      setLoadingDoc(true);
       try {
         let buffer: ArrayBuffer;
         try {
-          buffer = await fetchPdfArrayBuffer(document.documentId);
+          buffer = await fetchDocumentArrayBuffer(document.documentId);
         } catch (firstErr) {
           const status = (firstErr as { status?: number })?.status;
           if (status === 404 && onRestoreDocument) {
@@ -135,36 +316,73 @@ export function PdfViewerPane({
             if (!restored) {
               throw firstErr;
             }
-            buffer = await fetchPdfArrayBuffer(document.documentId);
+            buffer = await fetchDocumentArrayBuffer(document.documentId);
           } else {
             throw firstErr;
           }
         }
         if (cancelled) return;
-        const loadingTask = pdfjsLib.getDocument({
-          data: new Uint8Array(buffer),
-        });
-        activeLoadingTask = loadingTask;
-        loadedProxy = await loadingTask.promise;
-        if (cancelled) {
-          await loadedProxy.cleanup();
-          await loadingTask.destroy();
-          return;
+
+        const kind = getDocumentKind(document.fileName) || 'pdf';
+
+        if (kind === 'pdf') {
+          const loadingTask = pdfjsLib.getDocument({
+            data: new Uint8Array(buffer),
+          });
+          activeLoadingTask = loadingTask;
+          loadedProxy = await loadingTask.promise;
+          if (cancelled) {
+            await loadedProxy.cleanup();
+            await loadingTask.destroy();
+            return;
+          }
+          setPdfDoc(loadedProxy);
+          setNumPages(loadedProxy.numPages);
+          setCurrentPage(1);
+          setPageInput('1');
+        } else if (kind === 'xlsx' || kind === 'xls') {
+          const workbook = XLSX.read(new Uint8Array(buffer), {
+            type: 'array',
+            cellDates: true,
+          });
+          const parsedSheets: ParsedSheetView[] = workbook.SheetNames.map((name) => {
+            const sheet = workbook.Sheets[name];
+            const rawRows = sheet
+              ? XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+                  header: 1,
+                  defval: '',
+                  blankrows: false,
+                })
+              : [];
+            const rows = rawRows
+              .filter(Array.isArray)
+              .map((r) => r.map(formatExcelCellForDisplay))
+              .filter((r) => r.some((cell) => cell.length > 0));
+            return { name, rows };
+          });
+          setSheets(parsedSheets);
+          setActiveSheetIdx(0);
+        } else if (kind === 'csv') {
+          const decoded = decodeBrowserTextBuffer(buffer).replace(/^\uFEFF/, '');
+          const delimiter = detectBrowserCsvDelimiter(decoded);
+          const rows = parseBrowserCsvRows(decoded, delimiter);
+          setCsvRawText(decoded);
+          setSheets([{ name: document.fileName, rows }]);
+          setActiveSheetIdx(0);
+        } else {
+          const decoded = decodeBrowserTextBuffer(buffer);
+          const sections = splitTextIntoSections(decoded);
+          setTxtSections(sections);
+          setActiveTxtSection(1);
         }
-        setPdfDoc(loadedProxy);
-        setNumPages(loadedProxy.numPages);
-        setCurrentPage(1);
-        setPageInput('1');
       } catch (err) {
         if (cancelled) return;
         setLoadError(
-          err instanceof Error
-            ? err.message
-            : 'Impossible d’afficher ce document PDF.',
+          err instanceof Error ? err.message : 'Impossible d’afficher ce document.',
         );
       } finally {
         if (!cancelled) {
-          setLoadingPdf(false);
+          setLoadingDoc(false);
         }
       }
     };
@@ -180,25 +398,34 @@ export function PdfViewerPane({
         void activeLoadingTask.destroy();
       }
     };
-  }, [document?.documentId, document?.status, onRestoreDocument]);
+  }, [document?.documentId, document?.fileName, document?.status, onRestoreDocument]);
 
-  // Jump to cited page when user clicks a citation
+  // Jump to cited page / sheet / section when user clicks a citation
   useEffect(() => {
-    if (!activeCitation || !pdfDoc) return;
-    if (
-      typeof activeCitation.firstPage === 'number' &&
-      activeCitation.firstPage >= 1 &&
-      activeCitation.firstPage <= pdfDoc.numPages
-    ) {
-      setCurrentPage(activeCitation.firstPage);
-      setPageInput(String(activeCitation.firstPage));
+    if (!activeCitation || typeof activeCitation.firstPage !== 'number') return;
+    const target = activeCitation.firstPage;
+    if (activeKind === 'pdf' && pdfDoc) {
+      if (target >= 1 && target <= pdfDoc.numPages) {
+        setCurrentPage(target);
+        setPageInput(String(target));
+        containerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    } else if ((activeKind === 'xlsx' || activeKind === 'xls') && sheets.length > 0) {
+      const idx = Math.max(0, Math.min(sheets.length - 1, target - 1));
+      setActiveSheetIdx(idx);
+      containerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    } else if (activeKind === 'txt' && txtSections.length > 0) {
+      const sec = Math.max(1, Math.min(txtSections.length, target));
+      setActiveTxtSection(sec);
+      containerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    } else if (activeKind === 'csv' && sheets.length > 0) {
       containerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
     }
-  }, [activeCitation, pdfDoc]);
+  }, [activeCitation, activeKind, pdfDoc, sheets.length, txtSections.length]);
 
-  // Render active page onto HiDPI canvas
+  // Render active PDF page onto HiDPI canvas
   useEffect(() => {
-    if (paneView !== 'reader' || !pdfDoc || !canvasRef.current) return;
+    if (paneView !== 'reader' || activeKind !== 'pdf' || !pdfDoc || !canvasRef.current) return;
     let cancelled = false;
     let renderTask: pdfjsLib.RenderTask | null = null;
 
@@ -245,7 +472,7 @@ export function PdfViewerPane({
         renderTask.cancel();
       }
     };
-  }, [paneView, pdfDoc, currentPage, scale]);
+  }, [paneView, activeKind, pdfDoc, currentPage, scale]);
 
   const goToPage = (target: number) => {
     if (!numPages) return;
@@ -312,18 +539,20 @@ export function PdfViewerPane({
         <BookOpen className="w-10 h-10 text-slate-300 mb-3" />
         <p className="text-sm font-semibold text-slate-700">Aucun document sélectionné</p>
         <p className="text-xs text-slate-500 mt-1 max-w-xs leading-relaxed">
-          Importez un PDF ou choisissez un document dans la barre latérale pour l’afficher ici et vérifier les citations page par page.
+          Importez un fichier (PDF, Excel, CSV, TXT) ou choisissez un document dans la barre latérale pour l’afficher ici.
         </p>
       </div>
     );
   }
+
+  const currentSheet = sheets[activeSheetIdx] || null;
 
   return (
     <div className="h-full flex flex-col bg-slate-100 border-r border-slate-200 min-h-0">
       <input
         ref={replaceInputRef}
         type="file"
-        accept=".pdf,application/pdf"
+        accept={ACCEPTED_DOCUMENT_ACCEPT}
         className="hidden"
         onChange={(e) => {
           const file = e.target.files?.[0];
@@ -340,7 +569,6 @@ export function PdfViewerPane({
       {/* Primary Document Pane Toolbar */}
       <div className="flex items-center justify-between gap-2 px-3 sm:px-4 py-2 bg-white border-b border-slate-200 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
-          {/* Segmented switcher: Uploaded Documents List first, then Reader */}
           <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg shrink-0">
             <button
               type="button"
@@ -395,79 +623,142 @@ export function PdfViewerPane({
 
         {paneView === 'reader' ? (
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-            {/* Page navigation */}
-            <div className="flex items-center gap-1 tabular-nums">
-              <button
-                type="button"
-                onClick={() => goToPage(currentPage - 1)}
-                disabled={!pdfDoc || currentPage <= 1}
-                className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded disabled:opacity-35 transition-colors"
-                aria-label="Page précédente"
-              >
-                <ChevronLeft className="w-4 h-4" />
-              </button>
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const parsed = Number.parseInt(pageInput, 10);
-                  if (Number.isFinite(parsed)) goToPage(parsed);
-                }}
-                className="flex items-center gap-1 text-xs text-slate-600"
-              >
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  value={pageInput}
-                  onChange={(e) => setPageInput(e.target.value)}
-                  onBlur={() => {
-                    const parsed = Number.parseInt(pageInput, 10);
-                    if (Number.isFinite(parsed)) goToPage(parsed);
-                    else setPageInput(String(currentPage));
-                  }}
-                  disabled={!pdfDoc}
-                  className="w-10 text-center py-0.5 px-1 border border-slate-300 rounded text-xs font-mono text-slate-900 bg-white focus:outline-none focus:ring-1 focus:ring-blue-600"
-                  aria-label="Numéro de page"
-                />
-                <span className="text-slate-400">/</span>
-                <span className="font-mono">{numPages || document?.pageCount || '—'}</span>
-              </form>
-              <button
-                type="button"
-                onClick={() => goToPage(currentPage + 1)}
-                disabled={!pdfDoc || currentPage >= numPages}
-                className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded disabled:opacity-35 transition-colors"
-                aria-label="Page suivante"
-              >
-                <ChevronRight className="w-4 h-4" />
-              </button>
-            </div>
+            {activeKind === 'pdf' && (
+              <>
+                <div className="flex items-center gap-1 tabular-nums">
+                  <button
+                    type="button"
+                    onClick={() => goToPage(currentPage - 1)}
+                    disabled={!pdfDoc || currentPage <= 1}
+                    className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded disabled:opacity-35 transition-colors"
+                    aria-label="Page précédente"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const parsed = Number.parseInt(pageInput, 10);
+                      if (Number.isFinite(parsed)) goToPage(parsed);
+                    }}
+                    className="flex items-center gap-1 text-xs text-slate-600"
+                  >
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={pageInput}
+                      onChange={(e) => setPageInput(e.target.value)}
+                      onBlur={() => {
+                        const parsed = Number.parseInt(pageInput, 10);
+                        if (Number.isFinite(parsed)) goToPage(parsed);
+                        else setPageInput(String(currentPage));
+                      }}
+                      disabled={!pdfDoc}
+                      className="w-10 text-center py-0.5 px-1 border border-slate-300 rounded text-xs font-mono text-slate-900 bg-white focus:outline-none focus:ring-1 focus:ring-blue-600"
+                      aria-label="Numéro de page"
+                    />
+                    <span className="text-slate-400">/</span>
+                    <span className="font-mono">{numPages || document?.pageCount || '—'}</span>
+                  </form>
+                  <button
+                    type="button"
+                    onClick={() => goToPage(currentPage + 1)}
+                    disabled={!pdfDoc || currentPage >= numPages}
+                    className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded disabled:opacity-35 transition-colors"
+                    aria-label="Page suivante"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
 
-            <div className="h-4 w-px bg-slate-200 hidden sm:block" />
+                <div className="h-4 w-px bg-slate-200 hidden sm:block" />
 
-            {/* Zoom controls */}
-            <div className="hidden sm:flex items-center gap-1 tabular-nums">
-              <button
-                type="button"
-                onClick={() => setScale((s) => Math.max(0.6, Number((s - 0.15).toFixed(2))))}
-                disabled={!pdfDoc}
-                className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded disabled:opacity-35"
-                aria-label="Réduire le zoom"
-              >
-                <ZoomOut className="w-4 h-4" />
-              </button>
-              <span className="text-xs font-mono text-slate-600 w-11 text-center">
-                {Math.round(scale * 100)}%
+                <div className="hidden sm:flex items-center gap-1 tabular-nums">
+                  <button
+                    type="button"
+                    onClick={() => setScale((s) => Math.max(0.6, Number((s - 0.15).toFixed(2))))}
+                    disabled={!pdfDoc}
+                    className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded disabled:opacity-35"
+                    aria-label="Réduire le zoom"
+                  >
+                    <ZoomOut className="w-4 h-4" />
+                  </button>
+                  <span className="text-xs font-mono text-slate-600 w-11 text-center">
+                    {Math.round(scale * 100)}%
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setScale((s) => Math.min(2.2, Number((s + 0.15).toFixed(2))))}
+                    disabled={!pdfDoc}
+                    className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded disabled:opacity-35"
+                    aria-label="Augmenter le zoom"
+                  >
+                    <ZoomIn className="w-4 h-4" />
+                  </button>
+                </div>
+              </>
+            )}
+
+            {(activeKind === 'xlsx' || activeKind === 'xls') && currentSheet && (
+              <span className="text-xs text-slate-500 font-mono tabular-nums hidden sm:inline">
+                {currentSheet.rows.length} ligne{currentSheet.rows.length > 1 ? 's' : ''}
               </span>
-              <button
-                type="button"
-                onClick={() => setScale((s) => Math.min(2.2, Number((s + 0.15).toFixed(2))))}
-                disabled={!pdfDoc}
-                className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded disabled:opacity-35"
-                aria-label="Augmenter le zoom"
-              >
-                <ZoomIn className="w-4 h-4" />
-              </button>
-            </div>
+            )}
+
+            {activeKind === 'csv' && (
+              <div className="inline-flex items-center gap-1 p-0.5 bg-slate-100 rounded-md">
+                <button
+                  type="button"
+                  onClick={() => setCsvViewMode('table')}
+                  className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded transition-colors ${
+                    csvViewMode === 'table'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <TableIcon className="w-3 h-3" />
+                  <span>Tableau</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCsvViewMode('raw')}
+                  className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded transition-colors ${
+                    csvViewMode === 'raw'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <FileText className="w-3 h-3" />
+                  <span>Brut</span>
+                </button>
+              </div>
+            )}
+
+            {activeKind === 'txt' && txtSections.length > 1 && (
+              <div className="flex items-center gap-1 tabular-nums text-xs text-slate-600">
+                <button
+                  type="button"
+                  onClick={() => setActiveTxtSection((s) => Math.max(1, s - 1))}
+                  disabled={activeTxtSection <= 1}
+                  className="p-1 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded disabled:opacity-35"
+                  aria-label="Section précédente"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <span className="font-mono">
+                  Section {activeTxtSection}/{txtSections.length}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setActiveTxtSection((s) => Math.min(txtSections.length, s + 1))}
+                  disabled={activeTxtSection >= txtSections.length}
+                  className="p-1 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded disabled:opacity-35"
+                  aria-label="Section suivante"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+            )}
 
             {document && onDeleteDocument && document.status !== 'DELETING' && (
               <button
@@ -489,7 +780,7 @@ export function PdfViewerPane({
                 <input
                   ref={uploadInputRef}
                   type="file"
-                  accept=".pdf,application/pdf"
+                  accept={ACCEPTED_DOCUMENT_ACCEPT}
                   multiple
                   className="hidden"
                   onChange={(e) => {
@@ -555,7 +846,6 @@ export function PdfViewerPane({
       )}
 
       {paneView === 'list' ? (
-        /* Full Uploaded Documents Management View inside Document Pane */
         <div className="flex-1 flex flex-col bg-white min-h-0">
           {documents.length > 0 && (
             <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2 text-xs shrink-0">
@@ -627,7 +917,7 @@ export function PdfViewerPane({
                 <FileText className="w-8 h-8 text-slate-300 mx-auto mb-2" />
                 <p className="text-sm font-medium text-slate-700">Aucun document envoyé</p>
                 <p className="text-xs text-slate-500 mt-1">
-                  Ajoutez un ou plusieurs fichiers PDF pour commencer.
+                  Ajoutez un ou plusieurs fichiers PDF, Excel, CSV ou TXT pour commencer.
                 </p>
               </div>
             ) : (
@@ -677,13 +967,15 @@ export function PdfViewerPane({
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-1 text-xs text-slate-500 tabular-nums">
                           {renderStatusText(doc)}
                           <span aria-hidden="true">·</span>
+                          <span className="font-mono text-[11px] text-slate-600">
+                            {formatDocumentKindLabel(doc.fileName)}
+                          </span>
+                          <span aria-hidden="true">·</span>
                           <span>{formatBytesFr(doc.fileSizeBytes)}</span>
                           {doc.pageCount > 0 && (
                             <>
                               <span aria-hidden="true">·</span>
-                              <span>
-                                {doc.pageCount} {doc.pageCount > 1 ? 'pages' : 'page'}
-                              </span>
+                              <span>{formatDocumentUnitCount(doc.fileName, doc.pageCount)}</span>
                             </>
                           )}
                           {isInRag && doc.status === 'READY' && (
@@ -720,7 +1012,7 @@ export function PdfViewerPane({
                               }
                             }}
                             className="p-1.5 text-slate-500 hover:text-blue-700 hover:bg-blue-50 rounded-md transition-colors disabled:opacity-45"
-                            title="Réanalyser ce PDF (texte, images et schémas)"
+                            title="Réanalyser ce document"
                             aria-label={`Réanalyser ${doc.fileName}`}
                           >
                             <RefreshCw
@@ -768,7 +1060,7 @@ export function PdfViewerPane({
                               className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-red-900 bg-white border border-red-300 rounded hover:bg-red-100 disabled:opacity-50 whitespace-nowrap"
                             >
                               <Upload className="w-3 h-3" />
-                              <span>Réimporter ce PDF</span>
+                              <span>Réimporter le fichier</span>
                             </button>
                           )}
                         </div>
@@ -838,6 +1130,27 @@ export function PdfViewerPane({
             </div>
           )}
 
+          {/* Excel Sheet Tabs Bar */}
+          {(activeKind === 'xlsx' || activeKind === 'xls') && sheets.length > 0 && (
+            <div className="px-3 py-1.5 bg-white border-b border-slate-200 flex items-center gap-1.5 overflow-x-auto shrink-0">
+              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700 shrink-0 mr-1" />
+              {sheets.map((sh, idx) => (
+                <button
+                  key={`${sh.name}_${idx}`}
+                  type="button"
+                  onClick={() => setActiveSheetIdx(idx)}
+                  className={`px-2.5 py-1 text-xs rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    idx === activeSheetIdx
+                      ? 'bg-slate-900 text-white font-medium'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  {sh.name}
+                </button>
+              ))}
+            </div>
+          )}
+
           {/* Active citation verification banner */}
           {activeCitation && (
             <div className="bg-amber-50/90 border-b border-amber-200 px-4 py-3 shrink-0">
@@ -866,24 +1179,26 @@ export function PdfViewerPane({
             </div>
           )}
 
-          {/* PDF Canvas Viewport */}
+          {/* Document Content Viewport */}
           <div
             ref={containerRef}
-            className="flex-1 overflow-auto p-4 sm:p-6 flex justify-center items-start"
+            className={`flex-1 overflow-auto ${
+              activeKind === 'pdf' ? 'p-4 sm:p-6 flex justify-center items-start' : 'p-3 sm:p-4'
+            }`}
           >
-            {loadingPdf ? (
-              <div className="flex flex-col items-center justify-center py-20 text-slate-500">
+            {loadingDoc ? (
+              <div className="flex flex-col items-center justify-center py-20 w-full text-slate-500">
                 <Loader2 className="w-6 h-6 animate-spin mb-2 text-blue-700" />
-                <p className="text-xs font-medium">Chargement du lecteur PDF...</p>
+                <p className="text-xs font-medium">Chargement du lecteur...</p>
               </div>
             ) : loadError ? (
-              <div className="max-w-sm bg-white border border-red-200 rounded-lg p-5 text-center my-12">
+              <div className="max-w-sm mx-auto bg-white border border-red-200 rounded-lg p-5 text-center my-12">
                 <FileWarning className="w-7 h-7 text-red-600 mx-auto mb-2" />
                 <p className="text-sm font-semibold text-slate-900">Lecture impossible</p>
                 <p className="text-xs text-slate-600 mt-1 leading-relaxed">{loadError}</p>
               </div>
-            ) : document && document.status === 'FAILED' && !pdfDoc ? (
-              <div className="max-w-sm bg-white border border-red-200 rounded-lg p-5 text-center my-12 space-y-3">
+            ) : document && document.status === 'FAILED' && !pdfDoc && sheets.length === 0 && txtSections.length === 0 ? (
+              <div className="max-w-sm mx-auto bg-white border border-red-200 rounded-lg p-5 text-center my-12 space-y-3">
                 <AlertCircle className="w-7 h-7 text-red-600 mx-auto" />
                 <div>
                   <p className="text-sm font-semibold text-slate-900">Document non exploitable</p>
@@ -913,12 +1228,12 @@ export function PdfViewerPane({
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-900 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-50 transition-colors"
                     >
                       <Upload className="w-3.5 h-3.5" />
-                      <span>Réimporter ce PDF</span>
+                      <span>Réimporter le fichier</span>
                     </button>
                   )}
                 </div>
               </div>
-            ) : (
+            ) : activeKind === 'pdf' ? (
               <div className="relative bg-white shadow-sm border border-slate-200">
                 <canvas ref={canvasRef} className="block" />
                 {renderingPage && (
@@ -927,6 +1242,85 @@ export function PdfViewerPane({
                     <span>Rendu...</span>
                   </div>
                 )}
+              </div>
+            ) : activeKind === 'csv' && csvViewMode === 'raw' ? (
+              <div className="bg-white border border-slate-200 rounded-lg p-4 overflow-x-auto">
+                <pre className="text-xs font-mono text-slate-800 whitespace-pre leading-relaxed">
+                  {csvRawText}
+                </pre>
+              </div>
+            ) : activeKind === 'xlsx' || activeKind === 'xls' || activeKind === 'csv' ? (
+              currentSheet && currentSheet.rows.length > 0 ? (
+                <div className="bg-white border border-slate-200 rounded-lg overflow-auto max-h-full">
+                  <table className="w-full border-collapse text-xs text-left">
+                    <thead className="sticky top-0 bg-slate-100 z-10 border-b border-slate-200">
+                      <tr>
+                        <th className="px-2.5 py-2 font-mono text-[11px] text-slate-500 border-r border-slate-200 w-10 text-right bg-slate-100">
+                          #
+                        </th>
+                        {currentSheet.rows[0].map((cell, cIdx) => (
+                          <th
+                            key={cIdx}
+                            className="px-3 py-2 font-semibold text-slate-900 border-r border-slate-200 whitespace-nowrap max-w-[260px] truncate"
+                            title={cell}
+                          >
+                            {cell || `Col ${cIdx + 1}`}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {currentSheet.rows.slice(1, 501).map((row, rIdx) => {
+                        const maxCols = currentSheet.rows[0].length;
+                        return (
+                          <tr key={rIdx} className="hover:bg-blue-50/40">
+                            <td className="px-2.5 py-1.5 font-mono text-[11px] text-slate-400 border-r border-slate-200 text-right bg-slate-50/60 tabular-nums">
+                              {rIdx + 2}
+                            </td>
+                            {Array.from({ length: maxCols }).map((_, cIdx) => {
+                              const val = row[cIdx] ?? '';
+                              return (
+                                <td
+                                  key={cIdx}
+                                  className="px-3 py-1.5 text-slate-800 border-r border-slate-100 max-w-[280px] truncate"
+                                  title={val}
+                                >
+                                  {val}
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                  {currentSheet.rows.length > 501 && (
+                    <div className="px-4 py-2 bg-slate-50 border-t border-slate-200 text-[11px] text-slate-500">
+                      Aperçu limité aux 500 premières lignes ({currentSheet.rows.length} lignes au total indexées dans le RAG).
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="bg-white border border-slate-200 rounded-lg p-6 text-center text-xs text-slate-500">
+                  Cette feuille ne contient aucune cellule non vide.
+                </div>
+              )
+            ) : (
+              /* TXT Viewer */
+              <div className="bg-white border border-slate-200 rounded-lg p-4 sm:p-5 space-y-3">
+                {txtSections.length > 1 && (
+                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100 text-xs text-slate-500">
+                    <span className="font-medium text-slate-700">
+                      Section {activeTxtSection} sur {txtSections.length}
+                    </span>
+                    <span className="font-mono text-[11px] tabular-nums">
+                      {(txtSections[activeTxtSection - 1] || '').split('\n').length} lignes
+                    </span>
+                  </div>
+                )}
+                <pre className="text-xs sm:text-[13px] font-mono text-slate-800 whitespace-pre-wrap break-words leading-relaxed">
+                  {txtSections[activeTxtSection - 1] || ''}
+                </pre>
               </div>
             )}
           </div>

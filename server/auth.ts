@@ -32,8 +32,8 @@ export function isValidId(value: unknown): value is string {
 }
 
 export function sanitizeFileName(rawName: string): string {
-  const base = path.basename(rawName || 'document.pdf').replace(/[\u0000-\u001f\u007f]/g, '');
-  const trimmed = base.trim() || 'document.pdf';
+  const base = path.basename(rawName || 'document').replace(/[\u0000-\u001f\u007f]/g, '');
+  const trimmed = base.trim() || 'document';
   return trimmed.slice(0, 240);
 }
 

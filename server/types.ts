@@ -82,6 +82,10 @@ export interface ChatResponsePayload {
   clientMessageId: string;
 }
 
+export type SupportedDocumentKind = 'pdf' | 'xlsx' | 'xls' | 'csv' | 'txt';
+
 export const MAX_PDF_BYTES = 20 * 1024 * 1024; // 20 Mo
 export const MAX_PDF_PAGES = 200;
+export const MAX_DOCUMENT_BYTES = MAX_PDF_BYTES;
+export const MAX_DOCUMENT_UNITS = MAX_PDF_PAGES;
 export const TOP_K_CHUNKS = 6;

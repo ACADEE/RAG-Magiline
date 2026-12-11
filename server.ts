@@ -13,7 +13,14 @@ import {
   sanitizeFileName,
   type AuthenticatedRequest,
 } from './server/auth.ts';
-import { PdfValidationError, validateAndExtractPdf, type ExtractedChunkDraft } from './server/pdf.ts';
+import {
+  getDocumentKind,
+  getDocumentMimeType,
+  PdfValidationError,
+  validateAndExtractDocument,
+  validateRestoredDocumentQuick,
+  type ExtractedChunkDraft,
+} from './server/documentExtractor.ts';
 import {
   analyzeVisualPages,
   checkGeminiConnectionStatus,
@@ -30,14 +37,14 @@ import {
   clearImportAbort,
   deleteAllDocumentArtifacts,
   getCachedMessageResponse,
-  getPdfBinaryPath,
+  getDocumentBinaryPath,
   loadDocumentIndex,
   loadDocumentState,
   registerImportAbort,
   releaseImportSlot,
+  saveDocumentBinary,
   saveDocumentIndex,
   saveDocumentState,
-  savePdfBinary,
   tryAcquireImportSlot,
 } from './server/store.ts';
 import {
@@ -110,17 +117,17 @@ async function runIngestionPipeline(documentId: string, ownerUid: string): Promi
     };
     saveDocumentState(validatingState);
 
-    const pdfPath = getPdfBinaryPath(ownerUid, documentId);
-    if (!fs.existsSync(pdfPath)) {
+    const docPath = getDocumentBinaryPath(ownerUid, documentId, initialState.fileName);
+    if (!fs.existsSync(docPath)) {
       throw new PdfValidationError(
         'PDF_BINARY_MISSING',
-        'Le fichier PDF transféré est introuvable sur le serveur.',
+        'Le fichier transféré est introuvable sur le serveur.',
         true,
       );
     }
 
-    const pdfBuffer = fs.readFileSync(pdfPath);
-    const validated = await validateAndExtractPdf(pdfBuffer);
+    const docBuffer = fs.readFileSync(docPath);
+    const validated = await validateAndExtractDocument(docBuffer, initialState.fileName);
 
     if (controller.signal.aborted) return;
     const latestBeforeIndex = loadDocumentState(documentId);
@@ -140,11 +147,11 @@ async function runIngestionPipeline(documentId: string, ownerUid: string): Promi
 
     let visualChunks: ExtractedChunkDraft[] = [];
     let visualImagePaths = new Map<number, string>();
-    if (validated.visualPages.length > 0) {
+    if (validated.kind === 'pdf' && validated.visualPages.length > 0) {
       const renderedPages = await renderVisualPagesBatch(
         ownerUid,
         documentId,
-        pdfPath,
+        docPath,
         validated.visualPages,
         controller.signal,
       );
@@ -172,7 +179,7 @@ async function runIngestionPipeline(documentId: string, ownerUid: string): Promi
     if (combinedChunks.length === 0) {
       throw new PdfValidationError(
         'PDF_EMPTY_CONTENT',
-        'Aucun texte ou schéma exploitable n’a été extrait de ce PDF.',
+        'Aucun texte ou contenu exploitable n’a été extrait de ce document.',
         false,
       );
     }
@@ -279,7 +286,7 @@ async function runIngestionPipeline(documentId: string, ownerUid: string): Promi
 
     const durationMs = Date.now() - startedAt;
     let errorCode = 'INDEXING_ERROR';
-    let errorMessage = 'Une erreur technique est survenue pendant l’indexation du PDF.';
+    let errorMessage = 'Une erreur technique est survenue pendant l’indexation du document.';
     let errorRecoverable = true;
 
     if (error instanceof PdfValidationError) {
@@ -351,20 +358,30 @@ async function startServer(): Promise<void> {
   // 1. Reserve document slot & opaque ID
   app.post('/api/documents', requireAuth, (req: Request, res: Response) => {
     const authReq = req as AuthenticatedRequest;
-    const rawName = typeof req.body?.fileName === 'string' ? req.body.fileName : 'document.pdf';
+    const rawName = typeof req.body?.fileName === 'string' ? req.body.fileName : '';
     const rawSize = Number(req.body?.fileSizeBytes || 0);
 
     if (!Number.isFinite(rawSize) || rawSize <= 0 || rawSize > MAX_PDF_BYTES) {
       res.status(400).json({
         code: 'INVALID_FILE_SIZE',
-        message: 'La taille du fichier PDF doit être comprise entre 1 octet et 20 Mo.',
+        message: 'La taille du fichier doit être comprise entre 1 octet et 20 Mo.',
+      });
+      return;
+    }
+
+    const fileName = sanitizeFileName(rawName);
+    const kind = getDocumentKind(fileName);
+    if (!kind) {
+      res.status(400).json({
+        code: 'UNSUPPORTED_FILE_FORMAT',
+        message:
+          'Format non pris en charge. Formats acceptés : PDF (.pdf), Excel (.xlsx, .xls), CSV (.csv) et Texte (.txt).',
       });
       return;
     }
 
     const documentId = `doc_${crypto.randomUUID().replace(/-/g, '')}`;
-    const fileName = sanitizeFileName(rawName);
-    const storageUri = `rag-store://documents/${authReq.uid}/${documentId}/v1.pdf`;
+    const storageUri = `rag-store://documents/${authReq.uid}/${documentId}/v1.${kind}`;
 
     const state: ServerDocumentState = {
       documentId,
@@ -386,7 +403,7 @@ async function startServer(): Promise<void> {
     res.status(201).json(state);
   });
 
-  // 2. Upload immutable PDF binary for reserved document
+  // 2. Upload immutable document binary for reserved document
   app.post('/api/documents/:id/upload', requireAuth, (req: Request, res: Response) => {
     const authReq = req as AuthenticatedRequest;
     const documentId = req.params.id;
@@ -413,13 +430,13 @@ async function startServer(): Promise<void> {
           code: isTooLarge ? 'PDF_TOO_LARGE' : 'UPLOAD_FAILED',
           message: isTooLarge
             ? 'Le fichier dépasse la limite maximale de 20 Mo.'
-            : 'Échec du transfert du fichier PDF.',
+            : 'Échec du transfert du fichier.',
         });
         return;
       }
 
       if (!req.file || !req.file.buffer) {
-        res.status(400).json({ code: 'MISSING_FILE', message: 'Aucun fichier PDF reçu.' });
+        res.status(400).json({ code: 'MISSING_FILE', message: 'Aucun fichier reçu.' });
         return;
       }
 
@@ -428,7 +445,17 @@ async function startServer(): Promise<void> {
           ? req.body.fileName
           : req.file.originalname || existing?.fileName || 'document.pdf';
       const fileName = existing?.fileName || sanitizeFileName(rawName);
-      const storageUri = savePdfBinary(authReq.uid, documentId, req.file.buffer);
+      const kind = getDocumentKind(fileName);
+      if (!kind) {
+        res.status(400).json({
+          code: 'UNSUPPORTED_FILE_FORMAT',
+          message:
+            'Format non pris en charge. Formats acceptés : PDF (.pdf), Excel (.xlsx, .xls), CSV (.csv) et Texte (.txt).',
+        });
+        return;
+      }
+
+      const storageUri = saveDocumentBinary(authReq.uid, documentId, fileName, req.file.buffer);
       const baseState: ServerDocumentState = existing ?? {
         documentId,
         ownerUid: authReq.uid,
@@ -467,22 +494,24 @@ async function startServer(): Promise<void> {
 
     let existing = loadDocumentState(documentId);
     if (!existing) {
-      const pdfPath = getPdfBinaryPath(authReq.uid, documentId);
-      if (fs.existsSync(pdfPath)) {
-        const stat = fs.statSync(pdfPath);
-        const rawName =
-          typeof req.body?.fileName === 'string' && req.body.fileName.trim()
-            ? req.body.fileName
-            : 'document.pdf';
+      const rawName =
+        typeof req.body?.fileName === 'string' && req.body.fileName.trim()
+          ? req.body.fileName
+          : 'document.pdf';
+      const safeName = sanitizeFileName(rawName);
+      const docPath = getDocumentBinaryPath(authReq.uid, documentId, safeName);
+      if (fs.existsSync(docPath)) {
+        const stat = fs.statSync(docPath);
+        const kind = getDocumentKind(safeName) || 'pdf';
         existing = {
           documentId,
           ownerUid: authReq.uid,
-          fileName: sanitizeFileName(rawName),
+          fileName: safeName,
           fileSizeBytes: stat.size,
           pageCount: 0,
           status: 'VALIDATING',
           ragFileId: '',
-          storageUri: `rag-store://documents/${authReq.uid}/${documentId}/v1.pdf`,
+          storageUri: `rag-store://documents/${authReq.uid}/${documentId}/v1.${kind}`,
           attemptCount: 0,
           errorCode: '',
           errorMessage: '',
@@ -536,7 +565,7 @@ async function startServer(): Promise<void> {
     if (existing.status !== 'FAILED' || !existing.errorRecoverable) {
       res.status(400).json({
         code: 'RETRY_NOT_ALLOWED',
-        message: 'Cette erreur ne peut pas être relancée automatiquement. Veuillez déposer un autre PDF.',
+        message: 'Cette erreur ne peut pas être relancée automatiquement. Veuillez déposer un autre fichier.',
       });
       return;
     }
@@ -597,8 +626,8 @@ async function startServer(): Promise<void> {
         continue;
       }
 
-      const pdfExists = fs.existsSync(getPdfBinaryPath(authReq.uid, docId));
-      if (!pdfExists) {
+      const docExists = fs.existsSync(getDocumentBinaryPath(authReq.uid, docId, state.fileName));
+      if (!docExists) {
         missingIds.push(docId);
         continue;
       }
@@ -686,22 +715,11 @@ async function startServer(): Promise<void> {
       }
 
       const files = req.files as Record<string, Express.Multer.File[]> | undefined;
-      const pdfFile = files?.file?.[0];
-      if (!pdfFile || !pdfFile.buffer || pdfFile.buffer.length === 0 || pdfFile.buffer.length > MAX_PDF_BYTES) {
+      const docFile = files?.file?.[0];
+      if (!docFile || !docFile.buffer || docFile.buffer.length === 0 || docFile.buffer.length > MAX_PDF_BYTES) {
         res.status(400).json({
-          code: 'INVALID_PDF_BINARY',
-          message: 'Fichier PDF restauré absent ou hors limite de taille.',
-        });
-        return;
-      }
-
-      const headerSlice = pdfFile.buffer
-        .subarray(0, Math.min(1024, pdfFile.buffer.length))
-        .toString('latin1');
-      if (!headerSlice.includes('%PDF-')) {
-        res.status(400).json({
-          code: 'INVALID_PDF_FORMAT',
-          message: 'Le fichier restauré n’est pas un PDF valide.',
+          code: 'INVALID_FILE_BINARY',
+          message: 'Fichier restauré absent ou hors limite de taille.',
         });
         return;
       }
@@ -709,6 +727,15 @@ async function startServer(): Promise<void> {
       const fileName = sanitizeFileName(
         typeof req.body?.fileName === 'string' ? req.body.fileName : existing?.fileName || 'document.pdf',
       );
+      const quickValidation = validateRestoredDocumentQuick(docFile.buffer, fileName);
+      if (!quickValidation.valid) {
+        res.status(400).json({
+          code: quickValidation.errorCode || 'INVALID_FILE_FORMAT',
+          message: quickValidation.errorMessage || 'Le fichier restauré n’est pas valide.',
+        });
+        return;
+      }
+
       const parsedPageCount = Number.parseInt(String(req.body?.pageCount || '0'), 10);
       const pageCount = Number.isInteger(parsedPageCount)
         ? Math.max(0, Math.min(MAX_PDF_PAGES, parsedPageCount))
@@ -722,7 +749,7 @@ async function startServer(): Promise<void> {
           ? req.body.ragFileId
           : `rag_${documentId}`;
 
-      const storageUri = savePdfBinary(authReq.uid, documentId, pdfFile.buffer);
+      const storageUri = saveDocumentBinary(authReq.uid, documentId, fileName, docFile.buffer);
 
       // Try restoring pre-computed RAG index snapshot if provided
       const snapshotFile = files?.indexSnapshot?.[0];
@@ -787,7 +814,7 @@ async function startServer(): Promise<void> {
                 documentId,
                 ownerUid: authReq.uid,
                 fileName,
-                fileSizeBytes: pdfFile.buffer.length,
+                fileSizeBytes: docFile.buffer.length,
                 pageCount: safePageCount,
                 ragFileId: safeRagFileId,
                 storageUri,
@@ -804,7 +831,7 @@ async function startServer(): Promise<void> {
                 documentId,
                 ownerUid: authReq.uid,
                 fileName,
-                fileSizeBytes: pdfFile.buffer.length,
+                fileSizeBytes: docFile.buffer.length,
                 pageCount: safePageCount,
                 status: 'READY',
                 ragFileId: safeRagFileId,
@@ -834,7 +861,7 @@ async function startServer(): Promise<void> {
         documentId,
         ownerUid: authReq.uid,
         fileName,
-        fileSizeBytes: pdfFile.buffer.length,
+        fileSizeBytes: docFile.buffer.length,
         pageCount,
         status: 'VALIDATING',
         ragFileId: '',
@@ -871,8 +898,8 @@ async function startServer(): Promise<void> {
     res.status(200).json(existing);
   });
 
-  // 6. Access-controlled PDF binary stream
-  app.get('/api/documents/:id/pdf', requireAuth, (req: Request, res: Response) => {
+  // 6. Access-controlled document binary stream (/file and /pdf alias)
+  const serveDocumentBinary = (req: Request, res: Response) => {
     const authReq = req as AuthenticatedRequest;
     const documentId = req.params.id;
     if (!isValidId(documentId)) {
@@ -891,16 +918,20 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const pdfPath = getPdfBinaryPath(authReq.uid, documentId);
-    if (!fs.existsSync(pdfPath)) {
-      res.status(404).json({ code: 'PDF_FILE_MISSING', message: 'Fichier PDF introuvable.' });
+    const docPath = getDocumentBinaryPath(authReq.uid, documentId, existing.fileName);
+    if (!fs.existsSync(docPath)) {
+      res.status(404).json({ code: 'DOCUMENT_FILE_MISSING', message: 'Fichier document introuvable.' });
       return;
     }
 
-    res.setHeader('Content-Type', 'application/pdf');
+    const kind = getDocumentKind(existing.fileName) || 'pdf';
+    res.setHeader('Content-Type', getDocumentMimeType(kind));
     res.setHeader('Cache-Control', 'private, no-store');
-    res.sendFile(pdfPath);
-  });
+    res.sendFile(docPath);
+  };
+
+  app.get('/api/documents/:id/file', requireAuth, serveDocumentBinary);
+  app.get('/api/documents/:id/pdf', requireAuth, serveDocumentBinary);
 
   // 6b. Access-controlled rendered PNG image for a PDF page (for visual citations)
   app.get('/api/documents/:id/pages/:page/image', requireAuth, async (req: Request, res: Response) => {
@@ -926,19 +957,26 @@ async function startServer(): Promise<void> {
       res.status(410).json({ code: 'DOCUMENT_DELETED', message: 'Ce document a été supprimé.' });
       return;
     }
+    if (getDocumentKind(existing.fileName) !== 'pdf') {
+      res.status(400).json({
+        code: 'NOT_A_PDF',
+        message: 'L’aperçu image de page est disponible uniquement pour les documents PDF.',
+      });
+      return;
+    }
     if (existing.pageCount > 0 && pageNumber > existing.pageCount) {
       res.status(404).json({ code: 'PAGE_NOT_FOUND', message: 'Page hors limites pour ce document.' });
       return;
     }
 
-    const pdfPath = getPdfBinaryPath(authReq.uid, documentId);
-    if (!fs.existsSync(pdfPath)) {
+    const docPath = getDocumentBinaryPath(authReq.uid, documentId, existing.fileName);
+    if (!fs.existsSync(docPath)) {
       res.status(404).json({ code: 'PDF_FILE_MISSING', message: 'Fichier PDF introuvable.' });
       return;
     }
 
     try {
-      const imagePath = await ensurePageImage(authReq.uid, documentId, pdfPath, pageNumber);
+      const imagePath = await ensurePageImage(authReq.uid, documentId, docPath, pageNumber);
       res.setHeader('Content-Type', 'image/png');
       res.setHeader('Cache-Control', 'private, max-age=3600');
       res.sendFile(imagePath);
@@ -1026,7 +1064,7 @@ async function startServer(): Promise<void> {
     if (!isValidId(conversationId) || documentIds.length === 0) {
       res.status(400).json({
         code: 'INVALID_IDS',
-        message: 'Sélectionnez au moins un document PDF prêt avant d’envoyer une question.',
+        message: 'Sélectionnez au moins un document prêt avant d’envoyer une question.',
       });
       return;
     }
@@ -1110,10 +1148,11 @@ async function startServer(): Promise<void> {
           const docState = loadDocumentState(docId);
           if (!docState || docState.ownerUid !== authReq.uid) return null;
           if (docState.status === 'DELETING' || docState.status === 'DELETED') return null;
+          if (getDocumentKind(docState.fileName) !== 'pdf') return null;
           if (docState.pageCount > 0 && pageNumber > docState.pageCount) return null;
-          const pdfPath = getPdfBinaryPath(authReq.uid, docId);
-          if (!fs.existsSync(pdfPath)) return null;
-          const imagePath = await ensurePageImage(authReq.uid, docId, pdfPath, pageNumber);
+          const docPath = getDocumentBinaryPath(authReq.uid, docId, docState.fileName);
+          if (!fs.existsSync(docPath)) return null;
+          const imagePath = await ensurePageImage(authReq.uid, docId, docPath, pageNumber);
           return fs.readFileSync(imagePath).toString('base64');
         },
       });

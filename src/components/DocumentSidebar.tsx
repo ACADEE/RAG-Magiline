@@ -11,7 +11,10 @@ import {
   X,
 } from 'lucide-react';
 import {
+  ACCEPTED_DOCUMENT_ACCEPT,
   formatBytesFr,
+  formatDocumentKindLabel,
+  formatDocumentUnitCount,
   formatStatusLabelFr,
   type PdfDocumentRecord,
 } from '../types/domain';
@@ -132,7 +135,7 @@ export function DocumentSidebar({
       <input
         ref={replaceInputRef}
         type="file"
-        accept=".pdf,application/pdf"
+        accept={ACCEPTED_DOCUMENT_ACCEPT}
         className="hidden"
         onChange={(e) => {
           const file = e.target.files?.[0];
@@ -183,7 +186,7 @@ export function DocumentSidebar({
           <input
             ref={inputRef}
             type="file"
-            accept=".pdf,application/pdf"
+            accept={ACCEPTED_DOCUMENT_ACCEPT}
             multiple
             className="hidden"
             onChange={(e) => void handleFiles(e.target.files)}
@@ -191,10 +194,10 @@ export function DocumentSidebar({
           />
           <Upload className="w-4 h-4 text-slate-500 mx-auto mb-1.5" />
           <p className="text-xs font-medium text-slate-800 mb-0.5">
-            Glissez un ou plusieurs PDF ici
+            Glissez vos PDF, Excel, CSV ou TXT ici
           </p>
           <p className="text-[11px] text-slate-500 mb-2.5 tabular-nums">
-            PDF texte, images et schémas · 20 Mo / 200 pages max
+            PDF, XLSX, XLS, CSV, TXT · 20 Mo max
           </p>
           <button
             type="button"
@@ -202,7 +205,7 @@ export function DocumentSidebar({
             disabled={isUploading}
             className="w-full py-2 px-3 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap"
           >
-            {isUploading ? 'Transfert en cours...' : 'Ajouter des PDF'}
+            {isUploading ? 'Transfert en cours...' : 'Ajouter des documents'}
           </button>
         </div>
 
@@ -258,7 +261,7 @@ export function DocumentSidebar({
       {confirmBulkDelete && validCheckedIds.length > 0 && (
         <div className="px-4 py-2.5 bg-red-50 border-b border-red-200 flex items-center justify-between gap-2">
           <span className="text-xs font-medium text-red-900 tabular-nums">
-            Supprimer {validCheckedIds.length} PDF ?
+            Supprimer {validCheckedIds.length} document{validCheckedIds.length > 1 ? 's' : ''} ?
           </span>
           <div className="flex items-center gap-1.5 shrink-0">
             <button
@@ -296,7 +299,7 @@ export function DocumentSidebar({
             <FileText className="w-7 h-7 text-slate-300 mx-auto mb-2" />
             <p className="text-xs font-medium text-slate-700">Aucun document importé</p>
             <p className="text-xs text-slate-500 mt-1">
-              Ajoutez un ou plusieurs PDF pour les interroger ensemble ou séparément.
+              Ajoutez un ou plusieurs fichiers (PDF, Excel, CSV, TXT) pour les interroger ensemble ou séparément.
             </p>
           </div>
         ) : (
@@ -343,13 +346,15 @@ export function DocumentSidebar({
                     <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 mt-1 text-xs text-slate-500 tabular-nums">
                       {renderStatusIndicator(doc)}
                       <span aria-hidden="true">·</span>
+                      <span className="font-mono text-[11px] text-slate-600">
+                        {formatDocumentKindLabel(doc.fileName)}
+                      </span>
+                      <span aria-hidden="true">·</span>
                       <span>{formatBytesFr(doc.fileSizeBytes)}</span>
                       {doc.pageCount > 0 && (
                         <>
                           <span aria-hidden="true">·</span>
-                          <span>
-                            {doc.pageCount} {doc.pageCount > 1 ? 'pages' : 'page'}
-                          </span>
+                          <span>{formatDocumentUnitCount(doc.fileName, doc.pageCount)}</span>
                         </>
                       )}
                       {isInRag && doc.status === 'READY' && (
@@ -374,7 +379,7 @@ export function DocumentSidebar({
                         }
                       }}
                       className="p-1.5 text-slate-400 hover:text-blue-700 rounded-md transition-colors shrink-0 disabled:opacity-45"
-                      title="Réanalyser ce PDF (texte, images et schémas)"
+                      title="Réanalyser ce document"
                       aria-label={`Réanalyser ${doc.fileName}`}
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${isRetrying ? 'animate-spin' : ''}`} />
@@ -386,7 +391,7 @@ export function DocumentSidebar({
                       type="button"
                       onClick={() => setConfirmDeleteId(doc.documentId)}
                       className="p-1.5 text-slate-400 hover:text-red-700 rounded-md transition-colors shrink-0"
-                      title="Supprimer ce PDF"
+                      title="Supprimer ce document"
                       aria-label={`Supprimer ${doc.fileName}`}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -427,7 +432,7 @@ export function DocumentSidebar({
                           className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-red-900 bg-white border border-red-300 rounded hover:bg-red-100 disabled:opacity-50 transition-colors whitespace-nowrap"
                         >
                           <Upload className="w-3 h-3" />
-                          <span>Réimporter ce PDF</span>
+                          <span>Réimporter le fichier</span>
                         </button>
                       )}
                     </div>
@@ -437,7 +442,7 @@ export function DocumentSidebar({
                 {isConfirmingDelete && (
                   <div className="mt-2 ml-6 p-2 bg-slate-100 border border-slate-200 rounded flex items-center justify-between gap-2">
                     <span className="text-xs text-slate-700 font-medium">
-                      Supprimer ce PDF ?
+                      Supprimer ce document ?
                     </span>
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button

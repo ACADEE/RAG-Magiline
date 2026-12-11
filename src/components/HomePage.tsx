@@ -37,12 +37,12 @@ export function HomePage({
               Assistant technique SAV · Piscines domestiques
             </p>
             <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-slate-950 text-balance leading-tight">
-              Interrogez vos notices PDF et schémas techniques avec vérification à la source
+              Interrogez vos notices PDF, classeurs Excel, CSV et fichiers texte avec vérification à la source
             </h1>
             <p className="text-sm sm:text-base text-slate-600 leading-relaxed max-w-2xl">
               SAV Magiline : RAG sans ingestion permet de déposer vos manuels d’installation,
-              guides de dépannage et schémas hydrauliques ou électriques au format PDF, puis
-              d’obtenir des diagnostics SAV précis, sourcés et illustrés page par page.
+              guides de dépannage, schémas techniques (PDF), tableaux de pièces ou codes erreur
+              (Excel, CSV) et notes texte (TXT), puis d’obtenir des diagnostics SAV précis et sourcés.
             </p>
 
             {authError && (
@@ -61,7 +61,7 @@ export function HomePage({
                   <span>
                     {documentCount > 0
                       ? `Accéder à mes documents (${documentCount})`
-                      : 'Importer un premier PDF'}
+                      : 'Importer un premier document'}
                   </span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
@@ -101,9 +101,9 @@ export function HomePage({
                   01.
                 </span>
                 <div>
-                  <p className="font-semibold text-slate-900">Dépôt des PDF techniques</p>
+                  <p className="font-semibold text-slate-900">Dépôt des documents techniques</p>
                   <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
-                    Ajoutez un ou plusieurs manuels PDF jusqu’à 20 Mo et 200 pages par fichier.
+                    Ajoutez vos fichiers PDF, Excel (.xlsx, .xls), CSV ou TXT jusqu’à 20 Mo par fichier.
                   </p>
                 </div>
               </li>
@@ -113,11 +113,11 @@ export function HomePage({
                 </span>
                 <div>
                   <p className="font-semibold text-slate-900">
-                    Indexation texte, images et schémas
+                    Indexation texte, tableaux et schémas
                   </p>
                   <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
-                    Chaque page contenant un schéma, graphique ou organigramme est analysée par
-                    Gemini Vision et vectorisée dans votre base RAG dédiée.
+                    Le texte, les feuilles et colonnes Excel/CSV ainsi que les schémas PDF sont
+                    analysés et vectorisés dans votre base RAG dédiée.
                   </p>
                 </div>
               </li>
@@ -127,18 +127,18 @@ export function HomePage({
                 </span>
                 <div>
                   <p className="font-semibold text-slate-900">
-                    Réponse SAV avec citations et figures
+                    Réponse SAV avec citations et lecteur intégré
                   </p>
                   <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
                     Le chatbot synthétise les passages exacts, affiche les schémas pertinents et
-                    ouvre la page source dans le lecteur intégré.
+                    ouvre la page, feuille ou section source dans le lecteur intégré.
                   </p>
                 </div>
               </li>
             </ol>
 
             <div className="pt-4 border-t border-slate-100 text-xs text-slate-500 flex items-center justify-between gap-2 tabular-nums">
-              <span>20 Mo / 200 pages max par PDF</span>
+              <span>PDF, Excel, CSV, TXT · 20 Mo max</span>
               <span aria-hidden="true">·</span>
               <span>Clé API gérée côté serveur</span>
             </div>
@@ -160,15 +160,15 @@ export function HomePage({
             <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-5 space-y-2">
               <div className="flex items-center gap-2 text-xs font-medium text-slate-500">
                 <ImageIcon className="w-4 h-4 text-blue-700 shrink-0" />
-                <span>01 · Analyse multimodale texte et schémas</span>
+                <span>01 · Analyse multimodale et tableaux</span>
               </div>
               <h3 className="text-sm font-semibold text-slate-900">
-                Lecture des schémas hydrauliques, coffrets électriques et courbes
+                Lecture des schémas PDF, classeurs Excel, CSV et notes TXT
               </h3>
               <p className="text-xs text-slate-600 leading-relaxed">
-                Les pages comportant des illustrations, schémas de câblage ou tableaux visuels sont
-                extraites et décrites automatiquement, puis restituées en image directement sous la
-                réponse texte avec agrandissement en plein écran.
+                Les schémas hydrauliques ou électriques PDF sont analysés visuellement, tandis que
+                les feuilles Excel, tableaux CSV et fichiers texte sont découpés avec leurs
+                en-têtes pour des réponses SAV précises.
               </p>
             </div>
 
@@ -192,11 +192,11 @@ export function HomePage({
                 <span>03 · Vérification côte à côte</span>
               </div>
               <h3 className="text-sm font-semibold text-slate-900">
-                Lecteur PDF synchronisé sur la page citée
+                Lecteur synchronisé sur la source citée
               </h3>
               <p className="text-xs text-slate-600 leading-relaxed">
                 Chaque citation cliquable [n] bascule sur le bon document, affiche l’extrait exact
-                retenu et positionne le lecteur PDF sur la page correspondante.
+                retenu et ouvre la page PDF, la feuille Excel ou la section CSV/TXT correspondante.
               </p>
             </div>
 
@@ -209,7 +209,7 @@ export function HomePage({
                 Espace personnel protégé par authentification Google
               </h3>
               <p className="text-xs text-slate-600 leading-relaxed">
-                Vos PDF, aperçus visuels et fils de conversation restent strictement rattachés à
+                Vos documents, aperçus et fils de conversation restent strictement rattachés à
                 votre compte Google. La clé API Gemini est conservée exclusivement côté serveur dans
                 les secrets de l’environnement.
               </p>
